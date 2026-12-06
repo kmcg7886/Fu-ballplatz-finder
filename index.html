@@ -162,9 +162,11 @@ async function load(){
  const scope=b?"(area.a)":"(52.33,13.08,52.68,13.76)";
  const q=`[out:json][timeout:90];${area}nwr["leisure"="pitch"]["sport"="soccer"]${scope};out center tags;`;
  let src="OSM",err="";
- try{pitches=(await overpass(q)).map(fromEl(b));}
- catch(e){
-  err=e.message;pitches=await localData();src=pitches.length?"Datei":"Beispieldaten";
+ pitches=await localData();
+ if(pitches.length)src="Datei";
+ else{
+  try{pitches=(await overpass(q)).map(fromEl(b));}
+  catch(e){err=e.message;src="Beispieldaten";}
  }
  await assignBezirk(pitches);
  CURATED.filter(c=>!b||c.bezirk===b).forEach(c=>{
@@ -172,7 +174,7 @@ async function load(){
   if(m){Object.assign(m,{clubs:c.clubs,liga:c.liga,hours:m.hours||c.hours,bezirk:c.bezirk,name:m.name.startsWith("Fußballplatz (")?c.name:m.name});}
   else pitches.push({...c,id:"c"+c.name,src:"kuratiert"});
  });
- base=src==="OSM"?"OpenStreetMap + kuratierte Vereinsdaten":src==="Datei"?"Overpass nicht erreichbar ("+err+"), lokale Datei geladen":"Overpass nicht erreichbar ("+err+"), nur Beispieldaten";
+ base=src==="OSM"?"OpenStreetMap + kuratierte Vereinsdaten":src==="Datei"?"OpenStreetMap-Export (data/plaetze.geojson) + kuratierte Vereinsdaten":"Overpass nicht erreichbar ("+err+"), nur Beispieldaten";
  render();
  if(b&&view.length)map.fitBounds(L.latLngBounds(view.map(p=>[p.lat,p.lon])).pad(.1));
 }
