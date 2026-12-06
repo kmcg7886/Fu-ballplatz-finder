@@ -49,7 +49,7 @@ button:focus-visible,select:focus-visible,input:focus-visible{outline:3px solid 
   <div class="row">
    <button id="imp" class="alt">GeoJSON laden</button>
    <button id="exp" class="alt">Daten speichern</button>
-   <input id="file" type="file" accept=".geojson,.json" hidden>
+   <input id="file" type="file" accept=".geojson,.json" multiple hidden>
   </div>
   <div class="row">
    <button id="nearest">Nächster Platz</button>
@@ -93,7 +93,8 @@ async function overpass(q){
  for(const u of OVERPASS){
   try{
    $('status').textContent="Lade OpenStreetMap-Daten ("+new URL(u).hostname+") …";
-   const r=await fetch(u,{method:"POST",body:"data="+encodeURIComponent(q)});
+   let r=await fetch(u,{method:"POST",headers:{"Content-Type":"application/x-www-form-urlencoded"},body:"data="+encodeURIComponent(q)}).catch(()=>null);
+   if(!r||!r.ok)r=await fetch(u+"?data="+encodeURIComponent(q));
    if(!r.ok)throw new Error(new URL(u).hostname+": HTTP "+r.status);
    const j=await r.json();
    if(!j.elements)throw new Error("keine Daten");
@@ -119,6 +120,17 @@ function fromGeoJSON(gj,tag){
 async function localData(){
  try{const r=await fetch("data/plaetze.geojson");if(!r.ok)return[];return fromGeoJSON(await r.json(),"Datei");}catch(e){return[];}
 }
+let BZ=null;
+async function loadBZ(){if(BZ!==null)return BZ;try{const r=await fetch("data/bezirke.geojson");BZ=r.ok?(await r.json()).features:[];}catch(e){BZ=[];}return BZ;}
+function inRing(x,y,ring){let c=false;for(let i=0,j=ring.length-1;i<ring.length;j=i++){const[xi,yi]=ring[i],[xj,yj]=ring[j];if((yi>y)!==(yj>y)&&x<(xj-xi)*(y-yi)/(yj-yi)+xi)c=!c;}return c;}
+function inPoly(x,y,r){if(!inRing(x,y,r[0]))return false;for(let k=1;k<r.length;k++)if(inRing(x,y,r[k]))return false;return true;}
+function inGeom(x,y,g){return g.type==="Polygon"?inPoly(x,y,g.coordinates):g.type==="MultiPolygon"?g.coordinates.some(p=>inPoly(x,y,p)):false;}
+async function assignBezirk(list){
+ const f=await loadBZ();if(!f.length)return;
+ list.forEach(p=>{if(p.bezirk!=="–")return;
+  const m=f.find(z=>z.geometry&&z.properties&&BEZIRKE.includes(z.properties.name)&&inGeom(p.lon,p.lat,z.geometry));
+  if(m)p.bezirk=m.properties.name;});
+}
 async function load(){
  const b=$('bezirk').value;
  const area=b?`area["boundary"="administrative"]["admin_level"="9"]["name"="${b}"]->.a;`:"";
@@ -129,6 +141,7 @@ async function load(){
  catch(e){
   err=e.message;pitches=await localData();src=pitches.length?"Datei":"Beispieldaten";
  }
+ await assignBezirk(pitches);
  CURATED.filter(c=>!b||c.bezirk===b).forEach(c=>{
   const m=pitches.find(p=>dist([p.lat,p.lon],[c.lat,c.lon])<250);
   if(m){Object.assign(m,{clubs:c.clubs,liga:c.liga,hours:m.hours||c.hours,bezirk:c.bezirk,name:m.name.startsWith("Fußballplatz (")?c.name:m.name});}
@@ -208,11 +221,17 @@ $('mode').onchange=()=>{const p=pitches.find(x=>x.id===sel);if(p)route(p);};
 $('bezirk').onchange=load;
 $('imp').onclick=()=>$('file').click();
 $('file').onchange=async e=>{
- const f=e.target.files[0];if(!f)return;
+ const added=[];
  try{
-  const add=fromGeoJSON(JSON.parse(await f.text()),"Import");
-  pitches=pitches.concat(add);base=base+" + "+add.length+" aus "+f.name;render();
-  if(add.length)map.fitBounds(L.latLngBounds(add.map(p=>[p.lat,p.lon])).pad(.1));
+  for(const f of e.target.files){
+   const gj=JSON.parse(await f.text());
+   const bz=(gj.features||[]).filter(x=>x.geometry&&/Polygon/.test(x.geometry.type)&&x.properties&&BEZIRKE.includes(x.properties.name)&&(x.properties.admin_level==="9"||x.properties.boundary==="administrative"));
+   if(bz.length>=3){BZ=(BZ||[]).concat(bz);base+=" + Bezirksgrenzen ("+f.name+")";continue;}
+   const add=fromGeoJSON(gj,"Import");
+   pitches=pitches.concat(add);added.push(...add);base+=" + "+add.length+" Plätze aus "+f.name;
+  }
+  await assignBezirk(pitches);render();
+  if(added.length)map.fitBounds(L.latLngBounds(added.map(p=>[p.lat,p.lon])).pad(.1));
  }catch(err){alert("Datei konnte nicht gelesen werden: "+err.message);}
  e.target.value="";
 };
