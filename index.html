@@ -1,0 +1,228 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Fußballplatz-Finder Berlin</title>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
+<style>
+:root{--bg:#f2f5ef;--ink:#16241c;--grass:#2c7a4b;--chalk:#e9c84a;--line:#cfd8cb;--mut:#5b6b60}
+*{box-sizing:border-box}
+html,body{height:100%;margin:0;font:15px/1.4 "Bahnschrift","Segoe UI",system-ui,sans-serif;color:var(--ink);background:var(--bg)}
+#app{display:grid;grid-template-columns:360px 1fr;height:100%}
+aside{display:flex;flex-direction:column;border-right:3px solid var(--grass);min-height:0}
+header{background:var(--grass);color:#fff;padding:12px 14px}
+header h1{margin:0;font-size:20px;letter-spacing:.2px}
+header p{margin:2px 0 0;font-size:13px;opacity:.9}
+.ctl{padding:10px 14px;display:grid;gap:8px;border-bottom:1px solid var(--line)}
+.row{display:flex;gap:8px}.row>*{flex:1}
+select,input,button{font:inherit;padding:8px;border:1px solid var(--line);border-radius:6px;background:#fff;color:var(--ink);min-width:0}
+button{cursor:pointer;background:var(--grass);color:#fff;border-color:var(--grass)}
+button.alt{background:#fff;color:var(--grass)}
+button:focus-visible,select:focus-visible,input:focus-visible{outline:3px solid var(--chalk)}
+#status{padding:6px 14px;font-size:13px;color:var(--mut);border-bottom:1px solid var(--line)}
+#list{overflow:auto;flex:1;margin:0;padding:0;list-style:none}
+#list li{padding:10px 14px;border-bottom:1px solid var(--line);cursor:pointer}
+#list li:hover,#list li.sel{background:#e4ecdf}
+#list b{display:block}#list small{color:var(--mut)}
+#route{padding:8px 14px;background:var(--chalk);font-weight:600;display:none}
+#map{height:100%}
+.pop b{font-size:15px}.pop dl{margin:6px 0;display:grid;grid-template-columns:auto 1fr;gap:2px 8px}.pop dt{color:var(--mut)}.pop dd{margin:0}
+@media(max-width:760px){#app{grid-template-columns:1fr;grid-template-rows:55% 45%}aside{order:2;border-right:0;border-top:3px solid var(--grass)}#map{order:1}}
+</style>
+</head>
+<body>
+<div id="app">
+<aside>
+ <header><h1>Fußballplatz-Finder Berlin</h1><p>Plätze, Vereine, Ligen und der kürzeste Weg dorthin</p></header>
+ <div class="ctl">
+  <div class="row">
+   <select id="bezirk" aria-label="Bezirk"><option value="">Alle Bezirke</option></select>
+   <select id="surface" aria-label="Platzart"><option value="">Alle Platzarten</option><option>Rasen</option><option>Kunstrasen</option><option>Hartplatz/Sonstige</option></select>
+  </div>
+  <input id="q" type="search" placeholder="Platz oder Verein suchen" aria-label="Suche">
+  <div class="row">
+   <button id="locate">Mein Standort</button>
+   <button id="manual" class="alt">Standort per Klick</button>
+  </div>
+  <div class="row">
+   <button id="imp" class="alt">GeoJSON laden</button>
+   <button id="exp" class="alt">Daten speichern</button>
+   <input id="file" type="file" accept=".geojson,.json" hidden>
+  </div>
+  <div class="row">
+   <button id="nearest">Nächster Platz</button>
+   <select id="mode" aria-label="Fortbewegung"><option value="foot">zu Fuß</option><option value="bike">Fahrrad</option><option value="car">Auto</option></select>
+  </div>
+ </div>
+ <div id="status">Lade Daten …</div>
+ <div id="route"></div>
+ <ul id="list"></ul>
+</aside>
+<div id="map"></div>
+</div>
+<script>
+const BEZIRKE=["Mitte","Friedrichshain-Kreuzberg","Pankow","Charlottenburg-Wilmersdorf","Spandau","Steglitz-Zehlendorf","Tempelhof-Schöneberg","Neukölln","Treptow-Köpenick","Marzahn-Hellersdorf","Lichtenberg","Reinickendorf"];
+// Kuratierte Vereinsdaten (Beispielwerte, vor Abgabe prüfen/aktualisieren). Ligen ändern sich pro Saison.
+const CURATED=[
+ {name:"Stadion An der Alten Försterei",lat:52.4573,lon:13.5680,bezirk:"Treptow-Köpenick",clubs:["1. FC Union Berlin"],liga:"Profiliga (Stand prüfen)",hours:"Spiel- und Trainingstage",surface:"Rasen",lit:"yes"},
+ {name:"Olympiastadion Berlin",lat:52.5147,lon:13.2395,bezirk:"Charlottenburg-Wilmersdorf",clubs:["Hertha BSC"],liga:"Profiliga (Stand prüfen)",hours:"Spieltage, Führungen tagsüber",surface:"Rasen",lit:"yes"},
+ {name:"Mommsenstadion",lat:52.5050,lon:13.2505,bezirk:"Charlottenburg-Wilmersdorf",clubs:["Tennis Borussia Berlin"],liga:"Amateurliga (Stand prüfen)",hours:"Spiel- und Trainingstage",surface:"Rasen",lit:"yes"},
+ {name:"Sportforum Hohenschönhausen",lat:52.5380,lon:13.4930,bezirk:"Lichtenberg",clubs:["BFC Dynamo"],liga:"Amateurliga (Stand prüfen)",hours:"Spiel- und Trainingstage",surface:"Rasen",lit:"yes"}
+];
+const $=id=>document.getElementById(id);
+const esc=s=>String(s).replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+BEZIRKE.forEach(b=>$('bezirk').add(new Option(b,b)));
+const map=L.map('map').setView([52.52,13.40],11);
+L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:19,attribution:'© OpenStreetMap-Mitwirkende'}).addTo(map);
+const layer=L.layerGroup().addTo(map);
+let pitches=[],view=[],pos=null,posMarker=null,routeLine=null,manual=false,sel=null;
+const markers={};
+
+function dist(a,b){const r=Math.PI/180,R=6371e3,dl=(b[0]-a[0])*r,dn=(b[1]-a[1])*r;
+ const x=Math.sin(dl/2)**2+Math.cos(a[0]*r)*Math.cos(b[0]*r)*Math.sin(dn/2)**2;return 2*R*Math.asin(Math.sqrt(x));}
+const fmtD=m=>m<1000?Math.round(m)+" m":(m/1000).toFixed(1).replace(".",",")+" km";
+const fmtT=s=>s<3600?Math.round(s/60)+" min":Math.floor(s/3600)+" h "+Math.round(s%3600/60)+" min";
+function surf(s){if(s==="grass")return"Rasen";if(s==="artificial_turf")return"Kunstrasen";return s?"Hartplatz/Sonstige":"";}
+
+const OVERPASS=["https://overpass-api.de/api/interpreter","https://overpass.kumi.systems/api/interpreter","https://overpass.private.coffee/api/interpreter"];
+let base="";
+async function overpass(q){
+ let last;
+ for(const u of OVERPASS){
+  try{
+   $('status').textContent="Lade OpenStreetMap-Daten ("+new URL(u).hostname+") …";
+   const r=await fetch(u,{method:"POST",body:"data="+encodeURIComponent(q)});
+   if(!r.ok)throw new Error(new URL(u).hostname+": HTTP "+r.status);
+   const j=await r.json();
+   if(!j.elements)throw new Error("keine Daten");
+   return j.elements;
+  }catch(e){last=e;}
+ }
+ throw last;
+}
+const fromEl=b=>e=>{const t=e.tags||{};return{id:e.type+e.id,name:t.name||"Fußballplatz (unbenannt)",
+ lat:e.lat??e.center.lat,lon:e.lon??e.center.lon,surface:surf(t.surface),lit:t.lit||"",hours:t.opening_hours||"",
+ clubs:[],liga:"",bezirk:b||"–",src:"OSM"};};
+function fromGeoJSON(gj,tag){
+ const out=[];
+ L.geoJSON(gj,{onEachFeature:(f,l)=>{
+  const c=l.getLatLng?l.getLatLng():l.getBounds().getCenter();
+  const t=f.properties||{};
+  out.push({id:"f"+out.length+(t["@id"]||t.osm_id||t.id||""),name:t.name||"Fußballplatz (unbenannt)",lat:c.lat,lon:c.lng,
+   surface:surf(t.surface)||t.surface||"",lit:t.lit||"",hours:t.opening_hours||t.hours||"",
+   clubs:t.clubs?String(t.clubs).split(/\s*[,;]\s*/):(t.verein?[t.verein]:[]),liga:t.liga||"",bezirk:t.bezirk||"–",src:tag});
+ }});
+ return out;
+}
+async function localData(){
+ try{const r=await fetch("data/plaetze.geojson");if(!r.ok)return[];return fromGeoJSON(await r.json(),"Datei");}catch(e){return[];}
+}
+async function load(){
+ const b=$('bezirk').value;
+ const area=b?`area["boundary"="administrative"]["admin_level"="9"]["name"="${b}"]->.a;`:"";
+ const scope=b?"(area.a)":"(52.33,13.08,52.68,13.76)";
+ const q=`[out:json][timeout:90];${area}nwr["leisure"="pitch"]["sport"="soccer"]${scope};out center tags;`;
+ let src="OSM",err="";
+ try{pitches=(await overpass(q)).map(fromEl(b));}
+ catch(e){
+  err=e.message;pitches=await localData();src=pitches.length?"Datei":"Beispieldaten";
+ }
+ CURATED.filter(c=>!b||c.bezirk===b).forEach(c=>{
+  const m=pitches.find(p=>dist([p.lat,p.lon],[c.lat,c.lon])<250);
+  if(m){Object.assign(m,{clubs:c.clubs,liga:c.liga,hours:m.hours||c.hours,bezirk:c.bezirk,name:m.name.startsWith("Fußballplatz (")?c.name:m.name});}
+  else pitches.push({...c,id:"c"+c.name,src:"kuratiert"});
+ });
+ base=src==="OSM"?"OpenStreetMap + kuratierte Vereinsdaten":src==="Datei"?"Overpass nicht erreichbar ("+err+"), lokale Datei geladen":"Overpass nicht erreichbar ("+err+"), nur Beispieldaten";
+ render();
+ if(b&&view.length)map.fitBounds(L.latLngBounds(view.map(p=>[p.lat,p.lon])).pad(.1));
+}
+
+function render(){
+ const s=$('surface').value,q=$('q').value.trim().toLowerCase();
+ const bz=$('bezirk').value;
+ view=pitches.filter(p=>(!bz||p.bezirk===bz)&&(!s||p.surface===s)&&(!q||(p.name+" "+p.clubs.join(" ")).toLowerCase().includes(q)));
+ view.forEach(p=>p.d=pos?dist(pos,[p.lat,p.lon]):null);
+ if(pos)view.sort((a,b)=>a.d-b.d);
+ layer.clearLayers();
+ view.forEach(p=>{
+  const m=L.circleMarker([p.lat,p.lon],{radius:7,color:"#fff",weight:2,fillColor:p.clubs.length?"#e9c84a":"#2c7a4b",fillOpacity:1}).addTo(layer);
+  m.bindPopup(()=>popup(p));m.on("click",()=>select(p,false));markers[p.id]=m;
+ });
+ $('list').innerHTML=view.slice(0,300).map(p=>`<li tabindex="0" data-id="${esc(p.id)}" class="${sel===p.id?"sel":""}"><b>${esc(p.name)}</b><small>${esc(p.bezirk)} · ${esc(p.surface||"Platzart unbekannt")}${p.clubs.length?" · "+esc(p.clubs.join(", ")):""}${p.d!=null?" · "+fmtD(p.d):""}</small></li>`).join("")||"<li>Keine Plätze gefunden. Filter anpassen.</li>";
+ $('status').textContent=base+" – "+view.length+" Plätze";
+}
+function popup(p){
+ return `<div class="pop"><b>${esc(p.name)}</b><dl>
+ <dt>Bezirk</dt><dd>${esc(p.bezirk)}</dd>
+ <dt>Verein</dt><dd>${p.clubs.length?esc(p.clubs.join(", ")):"unbekannt"}</dd>
+ <dt>Liga</dt><dd>${esc(p.liga||"unbekannt")}</dd>
+ <dt>Öffnungszeiten</dt><dd>${esc(p.hours||"unbekannt")}</dd>
+ <dt>Platzart</dt><dd>${esc(p.surface||"unbekannt")}</dd>
+ <dt>Flutlicht</dt><dd>${p.lit==="yes"?"ja":p.lit==="no"?"nein":"unbekannt"}</dd>
+ <dt>Quelle</dt><dd>${esc(p.src)}</dd></dl></div>`;
+}
+async function select(p,open=true){
+ sel=p.id;document.querySelectorAll("#list li").forEach(li=>li.classList.toggle("sel",li.dataset.id===p.id));
+ if(open){map.setView([p.lat,p.lon],Math.max(map.getZoom(),15));markers[p.id]&&markers[p.id].openPopup();}
+ await route(p);
+}
+async function route(p){
+ const box=$('route');
+ if(routeLine){map.removeLayer(routeLine);routeLine=null;}
+ if(!pos){box.style.display="block";box.textContent="Standort setzen, um die Route zu berechnen.";return;}
+ const mode=$('mode').value;
+ box.style.display="block";box.textContent="Berechne Route …";
+ try{
+  const u=`https://routing.openstreetmap.de/routed-${mode}/route/v1/driving/${pos[1]},${pos[0]};${p.lon},${p.lat}?overview=full&geometries=geojson`;
+  const r=await(await fetch(u)).json();
+  const rt=r.routes[0];
+  routeLine=L.geoJSON(rt.geometry,{style:{color:"#16241c",weight:5,opacity:.85}}).addTo(map);
+  map.fitBounds(routeLine.getBounds().pad(.2));
+  box.textContent=`${p.name}: ${fmtD(rt.distance)}, ca. ${fmtT(rt.duration)}`;
+ }catch(e){
+  const d=dist(pos,[p.lat,p.lon]);
+  routeLine=L.polyline([pos,[p.lat,p.lon]],{color:"#16241c",weight:3,dashArray:"6 8"}).addTo(map);
+  box.textContent=`Routing nicht erreichbar. Luftlinie zu ${p.name}: ${fmtD(d)}`;
+ }
+}
+function setPos(lat,lon){
+ pos=[lat,lon];
+ if(posMarker)map.removeLayer(posMarker);
+ posMarker=L.marker(pos,{title:"Mein Standort"}).addTo(map);
+ render();
+}
+$('locate').onclick=()=>{
+ if(!navigator.geolocation){alert("Dieser Browser unterstützt keine Standortbestimmung.");return;}
+ navigator.geolocation.getCurrentPosition(g=>{setPos(g.coords.latitude,g.coords.longitude);map.setView(pos,14);},
+  ()=>alert("Standort nicht verfügbar. Freigabe erteilen oder 'Standort per Klick' nutzen. Hinweis: Die App muss über localhost oder https laufen."));
+};
+$('manual').onclick=()=>{manual=!manual;$('manual').textContent=manual?"Auf Karte tippen …":"Standort per Klick";};
+map.on("click",e=>{if(manual){setPos(e.latlng.lat,e.latlng.lng);manual=false;$('manual').textContent="Standort per Klick";}});
+$('nearest').onclick=()=>{if(!pos){alert("Bitte zuerst den Standort setzen.");return;}if(view.length)select(view[0]);};
+$('list').onclick=e=>{const li=e.target.closest("li[data-id]");if(li)select(pitches.find(p=>p.id===li.dataset.id));};
+$('list').onkeydown=e=>{if(e.key==="Enter")e.target.click();};
+$('surface').onchange=$('q').oninput=render;
+$('mode').onchange=()=>{const p=pitches.find(x=>x.id===sel);if(p)route(p);};
+$('bezirk').onchange=load;
+$('imp').onclick=()=>$('file').click();
+$('file').onchange=async e=>{
+ const f=e.target.files[0];if(!f)return;
+ try{
+  const add=fromGeoJSON(JSON.parse(await f.text()),"Import");
+  pitches=pitches.concat(add);base=base+" + "+add.length+" aus "+f.name;render();
+  if(add.length)map.fitBounds(L.latLngBounds(add.map(p=>[p.lat,p.lon])).pad(.1));
+ }catch(err){alert("Datei konnte nicht gelesen werden: "+err.message);}
+ e.target.value="";
+};
+$('exp').onclick=()=>{
+ const gj={type:"FeatureCollection",features:pitches.map(p=>({type:"Feature",geometry:{type:"Point",coordinates:[p.lon,p.lat]},
+  properties:{name:p.name,bezirk:p.bezirk,surface:p.surface,lit:p.lit,opening_hours:p.hours,clubs:p.clubs.join(", "),liga:p.liga}}))};
+ const a=document.createElement("a");a.href=URL.createObjectURL(new Blob([JSON.stringify(gj)],{type:"application/geo+json"}));
+ a.download="plaetze.geojson";a.click();
+};
+load();
+</script>
+</body>
+</html>
