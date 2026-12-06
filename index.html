@@ -10,17 +10,18 @@
 :root{--bg:#f2f5ef;--ink:#16241c;--grass:#2c7a4b;--chalk:#e9c84a;--line:#cfd8cb;--mut:#5b6b60}
 *{box-sizing:border-box}
 html,body{height:100%;margin:0;font:15px/1.4 "Bahnschrift","Segoe UI",system-ui,sans-serif;color:var(--ink);background:var(--bg)}
-#app{display:grid;grid-template-columns:360px 1fr;height:100%}
-aside{display:flex;flex-direction:column;border-right:3px solid var(--grass);min-height:0}
+#app{display:grid;grid-template-columns:minmax(300px,380px) minmax(0,1fr);height:100%}
+aside{display:flex;flex-direction:column;border-right:3px solid var(--grass);min-height:0;min-width:0;overflow:hidden}
 header{background:var(--grass);color:#fff;padding:12px 14px}
 header h1{margin:0;font-size:20px;letter-spacing:.2px}
 header p{margin:2px 0 0;font-size:13px;opacity:.9}
-.ctl{padding:10px 14px;display:grid;gap:8px;border-bottom:1px solid var(--line)}
-.row{display:flex;gap:8px}.row>*{flex:1}
-select,input,button{font:inherit;padding:8px;border:1px solid var(--line);border-radius:6px;background:#fff;color:var(--ink);min-width:0}
-button{cursor:pointer;background:var(--grass);color:#fff;border-color:var(--grass)}
+.ctl{padding:10px 14px;display:grid;gap:8px;border-bottom:1px solid var(--line);min-width:0}
+.row{display:flex;gap:8px}.row>*{flex:1 1 0;min-width:0}
+select,input,button{width:100%;font:inherit;padding:8px;border:1px solid var(--line);border-radius:6px;background:#fff;color:var(--ink);min-width:0}
+button{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;padding:8px 6px;cursor:pointer;background:var(--grass);color:#fff;border-color:var(--grass)}
 button.alt{background:#fff;color:var(--grass)}
 button:focus-visible,select:focus-visible,input:focus-visible{outline:3px solid var(--chalk)}
+#me{display:none;padding:8px 14px;background:#e3edff;border-bottom:1px solid var(--line);font-size:14px}
 #status{padding:6px 14px;font-size:13px;color:var(--mut);border-bottom:1px solid var(--line)}
 #list{overflow:auto;flex:1;margin:0;padding:0;list-style:none}
 #list li{padding:10px 14px;border-bottom:1px solid var(--line);cursor:pointer}
@@ -43,8 +44,12 @@ button:focus-visible,select:focus-visible,input:focus-visible{outline:3px solid 
   </div>
   <input id="q" type="search" placeholder="Platz oder Verein suchen" aria-label="Suche">
   <div class="row">
+   <input id="addr" type="search" placeholder="Meine Adresse eingeben" aria-label="Meine Adresse">
+   <button id="addrgo" style="flex:0 0 92px">Suchen</button>
+  </div>
+  <div class="row">
    <button id="locate">Mein Standort</button>
-   <button id="manual" class="alt">Standort per Klick</button>
+   <button id="manual" class="alt">Auf Karte setzen</button>
   </div>
   <div class="row">
    <button id="imp" class="alt">GeoJSON laden</button>
@@ -56,6 +61,7 @@ button:focus-visible,select:focus-visible,input:focus-visible{outline:3px solid 
    <select id="mode" aria-label="Fortbewegung"><option value="foot">zu Fuß</option><option value="bike">Fahrrad</option><option value="car">Auto</option></select>
   </div>
  </div>
+ <div id="me"></div>
  <div id="status">Lade Daten …</div>
  <div id="route"></div>
  <ul id="list"></ul>
@@ -86,6 +92,25 @@ const fmtD=m=>m<1000?Math.round(m)+" m":(m/1000).toFixed(1).replace(".",",")+" k
 const fmtT=s=>s<3600?Math.round(s/60)+" min":Math.floor(s/3600)+" h "+Math.round(s%3600/60)+" min";
 function surf(s){if(s==="grass")return"Rasen";if(s==="artificial_turf")return"Kunstrasen";return s?"Hartplatz/Sonstige":"";}
 
+const NOM="https://nominatim.openstreetmap.org/";
+function fmtAddr(a){
+ const st=[a.road||a.pedestrian||a.footway||a.path||"",a.house_number||""].join(" ").trim();
+ const ort=[a.postcode||"",a.city||a.town||a.village||a.suburb||""].join(" ").trim();
+ return [st,ort].filter(Boolean).join(", ");
+}
+async function revGeo(lat,lon){
+ try{const r=await fetch(`${NOM}reverse?format=jsonv2&zoom=18&accept-language=de&lat=${lat}&lon=${lon}`);
+  const j=await r.json();return j.address?fmtAddr(j.address):"";}catch(e){return"";}
+}
+async function ensureAddr(p){
+ if(p.addr||p.addrTried)return p.addr||"";
+ p.addrTried=true;p.addr=await revGeo(p.lat,p.lon);p.addrDone=true;return p.addr;
+}
+function tagAddr(t){
+ const st=[t["addr:street"]||"",t["addr:housenumber"]||""].join(" ").trim();
+ const ort=[t["addr:postcode"]||"",t["addr:city"]||""].join(" ").trim();
+ return [st,ort].filter(Boolean).join(", ");
+}
 const OVERPASS=["https://overpass-api.de/api/interpreter","https://overpass.kumi.systems/api/interpreter","https://overpass.private.coffee/api/interpreter"];
 let base="";
 async function overpass(q){
@@ -105,7 +130,7 @@ async function overpass(q){
 }
 const fromEl=b=>e=>{const t=e.tags||{};return{id:e.type+e.id,name:t.name||"Fußballplatz (unbenannt)",
  lat:e.lat??e.center.lat,lon:e.lon??e.center.lon,surface:surf(t.surface),lit:t.lit||"",hours:t.opening_hours||"",
- clubs:[],liga:"",bezirk:b||"–",src:"OSM"};};
+ clubs:[],liga:"",bezirk:b||"–",src:"OSM",addr:tagAddr(t)};};
 function fromGeoJSON(gj,tag){
  const out=[];
  L.geoJSON(gj,{onEachFeature:(f,l)=>{
@@ -113,7 +138,7 @@ function fromGeoJSON(gj,tag){
   const t=f.properties||{};
   out.push({id:"f"+out.length+(t["@id"]||t.osm_id||t.id||""),name:t.name||"Fußballplatz (unbenannt)",lat:c.lat,lon:c.lng,
    surface:surf(t.surface)||t.surface||"",lit:t.lit||"",hours:t.opening_hours||t.hours||"",
-   clubs:t.clubs?String(t.clubs).split(/\s*[,;]\s*/):(t.verein?[t.verein]:[]),liga:t.liga||"",bezirk:t.bezirk||"–",src:tag});
+   clubs:t.clubs?String(t.clubs).split(/\s*[,;]\s*/):(t.verein?[t.verein]:[]),liga:t.liga||"",bezirk:t.bezirk||"–",src:tag,addr:t.adresse||t.address||tagAddr(t)});
  }});
  return out;
 }
@@ -163,12 +188,13 @@ function render(){
   const m=L.circleMarker([p.lat,p.lon],{radius:7,color:"#fff",weight:2,fillColor:p.clubs.length?"#e9c84a":"#2c7a4b",fillOpacity:1}).addTo(layer);
   m.bindPopup(()=>popup(p));m.on("click",()=>select(p,false));markers[p.id]=m;
  });
- $('list').innerHTML=view.slice(0,300).map(p=>`<li tabindex="0" data-id="${esc(p.id)}" class="${sel===p.id?"sel":""}"><b>${esc(p.name)}</b><small>${esc(p.bezirk)} · ${esc(p.surface||"Platzart unbekannt")}${p.clubs.length?" · "+esc(p.clubs.join(", ")):""}${p.d!=null?" · "+fmtD(p.d):""}</small></li>`).join("")||"<li>Keine Plätze gefunden. Filter anpassen.</li>";
+ $('list').innerHTML=view.slice(0,300).map(p=>`<li tabindex="0" data-id="${esc(p.id)}" class="${sel===p.id?"sel":""}"><b>${esc(p.name)}</b><small>${esc(p.bezirk)} · ${esc(p.surface||"Platzart unbekannt")}${p.clubs.length?" · "+esc(p.clubs.join(", ")):""}${p.addr?" · "+esc(p.addr):""}${p.d!=null?" · "+fmtD(p.d):""}</small></li>`).join("")||"<li>Keine Plätze gefunden. Filter anpassen.</li>";
  $('status').textContent=base+" – "+view.length+" Plätze";
 }
 function popup(p){
  return `<div class="pop"><b>${esc(p.name)}</b><dl>
  <dt>Bezirk</dt><dd>${esc(p.bezirk)}</dd>
+ <dt>Adresse</dt><dd>${esc(p.addr||(p.addrDone?"unbekannt":"wird geladen …"))}</dd>
  <dt>Verein</dt><dd>${p.clubs.length?esc(p.clubs.join(", ")):"unbekannt"}</dd>
  <dt>Liga</dt><dd>${esc(p.liga||"unbekannt")}</dd>
  <dt>Öffnungszeiten</dt><dd>${esc(p.hours||"unbekannt")}</dd>
@@ -179,6 +205,10 @@ function popup(p){
 async function select(p,open=true){
  sel=p.id;document.querySelectorAll("#list li").forEach(li=>li.classList.toggle("sel",li.dataset.id===p.id));
  if(open){map.setView([p.lat,p.lon],Math.max(map.getZoom(),15));markers[p.id]&&markers[p.id].openPopup();}
+ ensureAddr(p).then(a=>{
+  const m=markers[p.id];if(m&&m.isPopupOpen())m.setPopupContent(popup(p));
+  const sm=document.querySelector(`#list li[data-id="${CSS.escape(p.id)}"] small`);
+  if(sm&&a&&!sm.textContent.includes(a))sm.textContent+=" · "+a;});
  await route(p);
 }
 async function route(p){
@@ -200,25 +230,41 @@ async function route(p){
   box.textContent=`Routing nicht erreichbar. Luftlinie zu ${p.name}: ${fmtD(d)}`;
  }
 }
-function setPos(lat,lon){
+let accCircle=null;
+function setPos(lat,lon,acc){
  pos=[lat,lon];
  if(posMarker)map.removeLayer(posMarker);
- posMarker=L.marker(pos,{title:"Mein Standort"}).addTo(map);
+ if(accCircle){map.removeLayer(accCircle);accCircle=null;}
+ if(acc&&acc<3000)accCircle=L.circle(pos,{radius:acc,color:"#2b6cff",weight:1,fillOpacity:.1}).addTo(map);
+ posMarker=L.circleMarker(pos,{radius:9,color:"#fff",weight:3,fillColor:"#2b6cff",fillOpacity:1}).addTo(map).bindTooltip("Mein Standort");
+ $('me').style.display="block";$('me').textContent="Mein Standort: wird ermittelt …";
+ revGeo(lat,lon).then(a=>{$('me').textContent="Mein Standort: "+(a||lat.toFixed(5)+", "+lon.toFixed(5));});
  render();
+}
+async function findAddr(){
+ const q=$('addr').value.trim();if(!q)return;
+ try{
+  const r=await fetch(`${NOM}search?format=jsonv2&limit=1&accept-language=de&countrycodes=de&viewbox=13.08,52.68,13.76,52.33&q=${encodeURIComponent(/berlin/i.test(q)?q:q+", Berlin")}`);
+  const j=await r.json();
+  if(!j.length){alert("Adresse nicht gefunden. Bitte Straße, Hausnummer und Ort angeben.");return;}
+  setPos(+j[0].lat,+j[0].lon);map.setView(pos,15);
+ }catch(e){alert("Adresssuche nicht erreichbar.");}
 }
 $('locate').onclick=()=>{
  if(!navigator.geolocation){alert("Dieser Browser unterstützt keine Standortbestimmung.");return;}
- navigator.geolocation.getCurrentPosition(g=>{setPos(g.coords.latitude,g.coords.longitude);map.setView(pos,14);},
-  ()=>alert("Standort nicht verfügbar. Freigabe erteilen oder 'Standort per Klick' nutzen. Hinweis: Die App muss über localhost oder https laufen."));
+ navigator.geolocation.getCurrentPosition(g=>{setPos(g.coords.latitude,g.coords.longitude,g.coords.accuracy);map.setView(pos,15);},
+  ()=>alert("Standort nicht verfügbar. Freigabe erteilen oder 'Auf Karte setzen' nutzen. Hinweis: Die App muss über localhost oder https laufen."));
 };
-$('manual').onclick=()=>{manual=!manual;$('manual').textContent=manual?"Auf Karte tippen …":"Standort per Klick";};
-map.on("click",e=>{if(manual){setPos(e.latlng.lat,e.latlng.lng);manual=false;$('manual').textContent="Standort per Klick";}});
+$('manual').onclick=()=>{manual=!manual;$('manual').textContent=manual?"Auf Karte tippen …":"Auf Karte setzen";};
+map.on("click",e=>{if(manual){setPos(e.latlng.lat,e.latlng.lng);manual=false;$('manual').textContent="Auf Karte setzen";}});
 $('nearest').onclick=()=>{if(!pos){alert("Bitte zuerst den Standort setzen.");return;}if(view.length)select(view[0]);};
 $('list').onclick=e=>{const li=e.target.closest("li[data-id]");if(li)select(pitches.find(p=>p.id===li.dataset.id));};
 $('list').onkeydown=e=>{if(e.key==="Enter")e.target.click();};
 $('surface').onchange=$('q').oninput=render;
 $('mode').onchange=()=>{const p=pitches.find(x=>x.id===sel);if(p)route(p);};
 $('bezirk').onchange=load;
+$('addrgo').onclick=findAddr;
+$('addr').onkeydown=e=>{if(e.key==="Enter")findAddr();};
 $('imp').onclick=()=>$('file').click();
 $('file').onchange=async e=>{
  const added=[];
