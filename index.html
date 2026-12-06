@@ -30,7 +30,14 @@ button:focus-visible,select:focus-visible,input:focus-visible{outline:3px solid 
 #route{padding:8px 14px;background:var(--chalk);font-weight:600;display:none}
 #map{height:100%}
 .pop b{font-size:15px}.pop dl{margin:6px 0;display:grid;grid-template-columns:auto 1fr;gap:2px 8px}.pop dt{color:var(--mut)}.pop dd{margin:0}
-@media(max-width:760px){#app{grid-template-columns:1fr;grid-template-rows:55% 45%}aside{order:2;border-right:0;border-top:3px solid var(--grass)}#map{order:1}}
+@media(max-width:760px){
+ #app{grid-template-columns:1fr;grid-template-rows:40vh minmax(0,1fr);height:100vh;height:100dvh}
+ #map{order:1;height:100%}
+ aside{order:2;display:block;border-right:0;border-top:3px solid var(--grass);overflow-y:auto;overflow-x:hidden;-webkit-overflow-scrolling:touch}
+ header{padding:8px 12px}header h1{font-size:18px}header p{display:none}
+ .ctl{padding:8px 12px;gap:6px}
+ #list{overflow:visible;flex:none;padding-bottom:110px}
+}
 </style>
 </head>
 <body>
